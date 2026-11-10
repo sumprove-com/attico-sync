@@ -5,6 +5,7 @@ node_modules/
 # Generated at runtime
 geocode-cache.json
 translate-cache.json
+sync-state.json
 
 # Not part of sync repo
 webflow/

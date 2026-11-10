@@ -12,21 +12,72 @@ import {
 import {
   fetchSiteLocales,
   fetchCMSItems,
+  fetchLiveItemIds,
   createItem,
   updateItem,
-  unpublishItem,
-  hasChanges,
+  archiveItem,
+  buildFingerprint,
 } from './src/webflow.js';
+import { loadSyncState, saveSyncState } from './src/syncState.js';
+
+// Skip removals when the feed shrinks below this share of the last known size
+// (protects the site from a partial/broken RELPER response).
+const MIN_FEED_RATIO = Number(process.env.MIN_FEED_RATIO ?? 0.7);
+
+/**
+ * Index CMS items by RELPER ID. When several CMS items share one ID, keep the
+ * best one (live, then not archived, then most recently updated) and return
+ * the rest as duplicates to be archived.
+ */
+const indexCmsItems = (items, liveIds) => {
+  const groups = new Map();
+  let withoutId = 0;
+
+  for (const item of items) {
+    const id = item.fieldData['estate-id'];
+    if (id == null || id === '') {
+      withoutId++;
+      continue;
+    }
+    const key = String(id);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+
+  const rank = (item) => (liveIds.has(item.id) ? 2 : 0) + (item.isArchived ? 0 : 1);
+  const cmsMap = new Map();
+  const duplicates = [];
+
+  for (const [key, group] of groups) {
+    group.sort(
+      (a, b) => rank(b) - rank(a) || String(b.lastUpdated ?? '').localeCompare(String(a.lastUpdated ?? ''))
+    );
+    cmsMap.set(key, group[0]);
+    for (const dup of group.slice(1)) duplicates.push([key, dup]);
+  }
+
+  if (withoutId > 0) {
+    console.warn(`[sync] ${withoutId} CMS items have no estate-id — left untouched`);
+  }
+  const activeDuplicates = duplicates.filter(([, item]) => !item.isArchived || liveIds.has(item.id));
+  if (activeDuplicates.length > 0) {
+    console.warn(`[sync] Found ${activeDuplicates.length} duplicate CMS items — extra copies will be archived`);
+  }
+
+  return { cmsMap, duplicates };
+};
 
 const run = async () => {
   const startTime = Date.now();
+  const dryRun = process.env.DRY_RUN === 'true';
   console.log(`\n${'─'.repeat(60)}`);
   console.log(`[sync] Starting — ${new Date().toISOString()}`);
-  console.log(`[sync] DRY RUN: ${process.env.DRY_RUN === 'true' ? 'YES (no changes will be written)' : 'NO'}`);
+  console.log(`[sync] DRY RUN: ${dryRun ? 'YES (no changes will be written)' : 'NO'}`);
   console.log('─'.repeat(60));
 
-  const stats = { created: 0, updated: 0, unpublished: 0, skipped: 0, errors: 0 };
+  const stats = { created: 0, updated: 0, republished: 0, archived: 0, skipped: 0, errors: 0 };
   let failed = false;
+  let state = null;
 
   try {
     // ── Step 1: Fetch + parse RELPER XML ──────────────────────────
@@ -41,12 +92,15 @@ const run = async () => {
     // ── Step 1b: Resolve Webflow locale IDs (sr / en / ru) ───────
     await fetchSiteLocales();
 
-    // ── Step 2: Fetch existing Webflow CMS items ───────────────────
+    // ── Step 2: Fetch existing Webflow CMS items + live status ────
     const cmsItems = await fetchCMSItems();
-    const cmsMap = new Map(
-      cmsItems.map((item) => [String(item.fieldData['estate-id']), item])
-    );
+    const liveIds = await fetchLiveItemIds();
+    const { cmsMap, duplicates } = indexCmsItems(cmsItems, liveIds);
     console.log(`[sync] CMS has ${cmsMap.size} existing items`);
+
+    const isLive = (item) => liveIds.has(item.id) && !item.isArchived;
+    const liveListingCount = [...cmsMap.values()].filter(isLive).length;
+    state = await loadSyncState();
 
     // ── Step 3: Geocode (Scenario B — no coords in XML) ───────────
     await loadCache();
@@ -59,29 +113,41 @@ const run = async () => {
     await saveTranslateCache();
 
     // ── Step 4: Create / Update ────────────────────────────────────
+    // An existing item is pushed only when its data changed since the last
+    // successful push (fingerprint) or when it isn't live on the site.
     for (const prop of properties) {
       try {
         const existing = cmsMap.get(prop.relper_id);
+        const fingerprint = buildFingerprint(prop);
+        let pushed = false;
 
         if (!existing) {
           if (await createItem(prop)) {
             stats.created++;
-            if (process.env.DRY_RUN !== 'true') {
-              markTranslationPushed(prop.relper_id, prop.naziv, prop.opis_sr);
-            }
+            pushed = true;
           } else stats.errors++;
-        } else if (hasChanges(prop, existing.fieldData) || prop.needsTranslationPush) {
+        } else if (!isLive(existing) || state.items[prop.relper_id] !== fingerprint) {
+          const republish = !isLive(existing);
+          if (republish) {
+            console.log(
+              `[sync] ${prop.relper_id} is in feed but not live (${existing.isArchived ? 'archived' : 'unpublished'}) — republishing`
+            );
+          }
           if (await updateItem(existing.id, prop)) {
-            stats.updated++;
-            if (process.env.DRY_RUN !== 'true') {
-              markTranslationPushed(prop.relper_id, prop.naziv, prop.opis_sr);
-            }
+            if (republish) stats.republished++;
+            else stats.updated++;
+            pushed = true;
           } else stats.errors++;
         } else {
           stats.skipped++;
         }
 
-        // Mark as seen — what's left after this loop gets unpublished
+        if (pushed && !dryRun) {
+          state.items[prop.relper_id] = fingerprint;
+          markTranslationPushed(prop.relper_id, prop.naziv, prop.opis_sr);
+        }
+
+        // Mark as seen — what's left after this loop is no longer in the feed
         cmsMap.delete(prop.relper_id);
 
       } catch (err) {
@@ -91,20 +157,42 @@ const run = async () => {
       }
     }
 
-    // Persist pushedHash markers set during Step 4 — otherwise every run
-    // re-pushes every translated item to Webflow.
     await saveTranslateCache();
 
-    // ── Step 5: Unpublish items no longer in feed ──────────────────
-    // cmsMap now only contains items that were NOT in the XML feed
-    for (const [relper_id, item] of cmsMap) {
-      try {
-        if (await unpublishItem(item.id, relper_id)) stats.unpublished++;
-        else stats.errors++;
-      } catch (err) {
-        console.error(`[sync] Error unpublishing ${relper_id}: ${err.message}`);
-        stats.errors++;
+    // ── Step 5: Archive items no longer in feed + duplicates ──────
+    // Items that are already archived and not live are left alone.
+    const notInFeed = cmsMap.size;
+    const toRemove = [...cmsMap.entries(), ...duplicates].filter(
+      ([, item]) => !item.isArchived || liveIds.has(item.id)
+    );
+
+    // Compare with the last run's feed size; on the first run (no state yet)
+    // compare with how many listings are live on the site right now.
+    const baseline = state.lastFeedCount ?? liveListingCount;
+    const feedLooksPartial = properties.length < baseline * MIN_FEED_RATIO;
+    const forceRemovals = process.env.FORCE_REMOVALS === 'true';
+
+    if (feedLooksPartial && !forceRemovals) {
+      console.error(
+        `[sync] Feed has ${properties.length} items, last run had ${baseline} — below ${MIN_FEED_RATIO * 100}%. ` +
+        `Skipping removal of ${toRemove.length} items to protect the site. ` +
+        'If listings were really removed in RELPER, run the workflow manually with force_removals.'
+      );
+      failed = true;
+    } else {
+      console.log(
+        `[sync] ${notInFeed} CMS items not in feed, ${duplicates.length} duplicates — ${toRemove.length} need archiving`
+      );
+      for (const [relper_id, item] of toRemove) {
+        try {
+          if (await archiveItem(item, relper_id, liveIds.has(item.id))) stats.archived++;
+          else stats.errors++;
+        } catch (err) {
+          console.error(`[sync] Error archiving ${relper_id}: ${err.message}`);
+          stats.errors++;
+        }
       }
+      if (!dryRun) state.lastFeedCount = properties.length;
     }
 
   } catch (err) {
@@ -114,10 +202,21 @@ const run = async () => {
     failed = true;
   }
 
+  if (state && !dryRun) {
+    try {
+      await saveSyncState(state);
+    } catch (err) {
+      console.error(`[state] Failed to save sync state: ${err.message}`);
+    }
+  }
+
   const duration = ((Date.now() - startTime) / 1000).toFixed(1);
   console.log('─'.repeat(60));
   console.log(`[sync] Done in ${duration}s`);
-  console.log(`[sync] Created: ${stats.created} | Updated: ${stats.updated} | Unpublished: ${stats.unpublished} | Skipped: ${stats.skipped} | Errors: ${stats.errors}`);
+  console.log(
+    `[sync] Created: ${stats.created} | Updated: ${stats.updated} | Republished: ${stats.republished} | ` +
+    `Archived: ${stats.archived} | Skipped: ${stats.skipped} | Errors: ${stats.errors}`
+  );
   console.log('─'.repeat(60));
 
   if (failed) process.exit(1);

@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: '0 */2 * * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run — log what would change, write nothing to Webflow'
+        type: boolean
+        default: false
+      force_removals:
+        description: 'Archive removed listings even if the feed shrank by more than 30%'
+        type: boolean
+        default: false
 
 # Never run two syncs at once (manual run + scheduled run could create duplicates).
 # A queued run waits for the running one to finish instead of cancelling it.
@@ -49,6 +58,14 @@ jobs:
           restore-keys: |
             translate-cache-
 
+      - name: Restore sync state
+        uses: actions/cache/restore@v4
+        with:
+          path: sync-state.json
+          key: sync-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            sync-state-
+
       - name: Run sync
         run: node index.js
         env:
@@ -61,7 +78,8 @@ jobs:
           AZURE_TRANSLATOR_REGION: ${{ secrets.AZURE_TRANSLATOR_REGION }}
           AZURE_TRANSLATOR_ENDPOINT: ${{ secrets.AZURE_TRANSLATOR_ENDPOINT }}
           TRANSLATE_ENABLED: ${{ secrets.TRANSLATE_ENABLED }}
-          DRY_RUN: ${{ secrets.DRY_RUN }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || secrets.DRY_RUN }}
+          FORCE_REMOVALS: ${{ inputs.force_removals && 'true' || 'false' }}
           WEBFLOW_CMS_LOCALE_SR: ${{ secrets.WEBFLOW_CMS_LOCALE_SR }}
           WEBFLOW_CMS_LOCALE_EN: ${{ secrets.WEBFLOW_CMS_LOCALE_EN }}
           WEBFLOW_CMS_LOCALE_RU: ${{ secrets.WEBFLOW_CMS_LOCALE_RU }}
@@ -79,3 +97,10 @@ jobs:
         with:
           path: translate-cache.json
           key: translate-cache-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save sync state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: sync-state.json
+          key: sync-state-${{ github.run_id }}-${{ github.run_attempt }}

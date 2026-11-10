@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fetch from 'node-fetch';
 import pLimit from 'p-limit';
 import { getLocaleText } from './parser.js';
@@ -7,30 +8,61 @@ const BASE = 'https://api.webflow.com/v2';
 
 const limit = pLimit(1);
 const REQUEST_DELAY_MS = 1100;
+const RETRYABLE_STATUS = new Set([500, 502, 503, 504]);
+const MAX_SERVER_RETRIES = 3;
+const SERVER_RETRY_DELAYS_MS = [5000, 15000, 30000];
 
 let lastRequestTime = 0;
 let siteLocales = null;
 
-const throttledFetch = async (url, options) => {
-  return limit(async () => {
-    const now = Date.now();
-    const elapsed = now - lastRequestTime;
+// One request at a time, spaced REQUEST_DELAY_MS apart. Retries happen
+// outside the limiter — retrying inside it would deadlock pLimit(1).
+const rawFetch = (url, options) =>
+  limit(async () => {
+    const elapsed = Date.now() - lastRequestTime;
     if (elapsed < REQUEST_DELAY_MS) {
       await sleep(REQUEST_DELAY_MS - elapsed);
     }
     lastRequestTime = Date.now();
+    return fetch(url, options);
+  });
 
-    const res = await fetch(url, options);
+/**
+ * retryServerErrors: retry 5xx / network errors. Must be false for
+ * non-idempotent calls (item create) — a 502 can still mean the item was
+ * created, and retrying would make a duplicate.
+ */
+const throttledFetch = async (url, options, { retryServerErrors = true } = {}) => {
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try {
+      res = await rawFetch(url, options);
+    } catch (err) {
+      if (retryServerErrors && attempt < MAX_SERVER_RETRIES) {
+        const wait = SERVER_RETRY_DELAYS_MS[attempt];
+        console.warn(`[webflow] Network error (${err.message}) — retrying in ${wait / 1000}s (${attempt + 1}/${MAX_SERVER_RETRIES})`);
+        await sleep(wait);
+        continue;
+      }
+      throw err;
+    }
 
     if (res.status === 429) {
       const retryAfter = parseInt(res.headers.get('retry-after') || '60', 10);
       console.warn(`[webflow] Rate limited — waiting ${retryAfter}s`);
       await sleep(retryAfter * 1000);
-      return throttledFetch(url, options);
+      continue;
+    }
+
+    if (retryServerErrors && RETRYABLE_STATUS.has(res.status) && attempt < MAX_SERVER_RETRIES) {
+      const wait = SERVER_RETRY_DELAYS_MS[attempt];
+      console.warn(`[webflow] ${res.status} ${res.statusText} — retrying in ${wait / 1000}s (${attempt + 1}/${MAX_SERVER_RETRIES})`);
+      await sleep(wait);
+      continue;
     }
 
     return res;
-  });
+  }
 };
 
 const headers = () => ({
@@ -167,6 +199,33 @@ export const fetchCMSItems = async () => {
   return all;
 };
 
+/** IDs of items currently published on the live site. */
+export const fetchLiveItemIds = async () => {
+  const collectionId = process.env.WEBFLOW_COLLECTION_ID;
+  const ids = new Set();
+  let offset = 0;
+  const limit_per_page = 100;
+
+  while (true) {
+    const url = `${BASE}/collections/${collectionId}/items/live?limit=${limit_per_page}&offset=${offset}`;
+    const res = await throttledFetch(url, { headers: headers() });
+
+    if (!res.ok) {
+      const body = await res.text();
+      throw new Error(`[webflow] fetchLiveItemIds failed: ${res.status} — ${body}`);
+    }
+
+    const data = await res.json();
+    for (const item of data.items) ids.add(item.id);
+
+    if (data.items.length < limit_per_page) break;
+    offset += limit_per_page;
+  }
+
+  console.log(`[webflow] Live items on site: ${ids.size}`);
+  return ids;
+};
+
 const buildSharedFieldData = (prop) => ({
   'estate-id': Number(prop.relper_id),
   'property-type-3': prop.tip,
@@ -207,6 +266,19 @@ const buildFieldData = (prop, locale) => {
     'description-plain': text.opis_plain,
     'description-rich': text.opis_html,
   };
+};
+
+/**
+ * Hash of everything we send to Webflow for this property (all locales).
+ * Compared with the hash stored after the last successful push, so we only
+ * update items whose RELPER data actually changed. Comparing with Webflow's
+ * own fieldData doesn't work: Webflow rehosts images on its CDN, so image
+ * URLs never match the RELPER URLs.
+ */
+export const buildFingerprint = (prop) => {
+  const locales = getLocales();
+  const payload = locales.keys.map((locale) => [locale, buildFieldData(prop, locale)]);
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 };
 
 const logLocaleFallback = (prop, locale) => {
@@ -280,6 +352,10 @@ const patchItemLocales = async (collectionId, itemId, prop, locales, localeKeys)
     return {
       id: itemId,
       cmsLocaleId: locales.byKey[locale].cmsLocaleId,
+      // Item is in the feed, so it must be visible — this also restores
+      // listings that were archived/unpublished and came back to RELPER.
+      isDraft: false,
+      isArchived: false,
       fieldData: buildFieldData(prop, locale),
     };
   });
@@ -328,7 +404,8 @@ export const createItem = async (prop) => {
           slug: buildItemSlug(prop),
         },
       }),
-    }
+    },
+    { retryServerErrors: false }
   );
 
   if (!res.ok) {
@@ -393,18 +470,7 @@ export const updateItem = async (itemId, prop) => {
   return false;
 };
 
-export const unpublishItem = async (itemId, relper_id) => {
-  const locales = getLocales();
-
-  if (process.env.DRY_RUN === 'true') {
-    console.log(
-      `[webflow] DRY RUN — would unpublish (${locales.keys.join(', ')}) item ${itemId} (RELPER ID: ${relper_id})`
-    );
-    return true;
-  }
-
-  const collectionId = process.env.WEBFLOW_COLLECTION_ID;
-
+const unpublishLive = async (collectionId, itemId, relper_id, locales) => {
   const res = await throttledFetch(
     `${BASE}/collections/${collectionId}/items/live`,
     {
@@ -428,38 +494,48 @@ export const unpublishItem = async (itemId, relper_id) => {
   return true;
 };
 
-const CHANGE_CHECKS = [
-  { prop: 'naziv', cms: 'name' },
-  { prop: 'opis_sr_plain', cms: 'description-plain' },
-  { prop: 'opis_sr_html', cms: 'description-rich' },
-  { prop: 'tip', cms: 'property-type-3' },
-  { prop: 'transakcija', cms: 'transakcija' },
-  { prop: 'cena', cms: 'price' },
-  { prop: 'kvadratura', cms: 'square-footage', toCms: (v) => (v != null ? String(v) : v) },
-  { prop: 'broj_soba', cms: 'room' },
-  { prop: 'sprat', cms: 'floor' },
-  { prop: 'lokacija', cms: 'location' },
-  { prop: 'adresa', cms: 'street' },
-  { prop: 'lat', cms: 'lat' },
-  { prop: 'lng', cms: 'lng' },
-  { prop: 'heating', cms: 'heating' },
-  { prop: 'parking', cms: 'parking' },
-  { prop: 'elevator', cms: 'elevator' },
-  { prop: 'terrace', cms: 'terrace' },
-];
+/**
+ * Remove a listing that is no longer in the RELPER feed (or is a duplicate):
+ * take it off the live site, then archive it in the CMS. Archived items are
+ * skipped on later runs, and are restored automatically by updateItem if the
+ * listing comes back to RELPER. Archiving is reversible, unlike deleting.
+ */
+export const archiveItem = async (item, relper_id, isLive) => {
+  const locales = getLocales();
 
-export const hasChanges = (prop, existingFieldData) => {
-  const incomingFirst = prop.prva_slika || null;
-  const existingFirst = existingFieldData['first-image']?.url || null;
-  if (String(incomingFirst ?? '') !== String(existingFirst ?? '')) return true;
+  if (process.env.DRY_RUN === 'true') {
+    console.log(
+      `[webflow] DRY RUN — would ${isLive ? 'unpublish + ' : ''}archive item ${item.id} (RELPER ID: ${relper_id}) — ${item.fieldData?.name}`
+    );
+    return true;
+  }
 
-  return CHANGE_CHECKS.some(({ prop: key, cms, toCms }) => {
-    const incoming = toCms ? toCms(prop[key]) : prop[key];
-    const existing = existingFieldData[cms];
+  const collectionId = process.env.WEBFLOW_COLLECTION_ID;
 
-    if (incoming == null && existing == null) return false;
-    return String(incoming) !== String(existing);
-  });
+  if (isLive && !(await unpublishLive(collectionId, item.id, relper_id, locales))) {
+    return false;
+  }
+
+  const res = await throttledFetch(
+    `${BASE}/collections/${collectionId}/items/${item.id}`,
+    {
+      method: 'PATCH',
+      headers: headers(),
+      body: JSON.stringify({
+        isArchived: true,
+        fieldData: { name: item.fieldData.name, slug: item.fieldData.slug },
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    const body = await res.text();
+    console.error(`[webflow] Archive failed for item ${item.id} (RELPER ID: ${relper_id}): ${res.status} — ${body}`);
+    return false;
+  }
+
+  console.log(`[webflow] Archived item ${item.id} (RELPER ID: ${relper_id}) — ${item.fieldData.name}`);
+  return true;
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
