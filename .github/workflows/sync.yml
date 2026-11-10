@@ -5,6 +5,15 @@ on:
     - cron: '0 */2 * * *'
   workflow_dispatch:
 
+# Never run two syncs at once (manual run + scheduled run could create duplicates).
+# A queued run waits for the running one to finish instead of cancelling it.
+concurrency:
+  group: relper-webflow-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -21,19 +30,22 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Caches are immutable per key, so each run saves under a new key
+      # (run_id) and the next run restores the newest one via restore-keys.
+      # Saved with if: always() so paid-for translations survive a failed run.
       - name: Restore geocode cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: geocode-cache.json
-          key: geocode-cache-${{ hashFiles('src/geocoder.js') }}
+          key: geocode-cache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             geocode-cache-
 
       - name: Restore translate cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: translate-cache.json
-          key: translate-cache-${{ hashFiles('src/translator.js') }}
+          key: translate-cache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             translate-cache-
 
@@ -53,3 +65,17 @@ jobs:
           WEBFLOW_CMS_LOCALE_SR: ${{ secrets.WEBFLOW_CMS_LOCALE_SR }}
           WEBFLOW_CMS_LOCALE_EN: ${{ secrets.WEBFLOW_CMS_LOCALE_EN }}
           WEBFLOW_CMS_LOCALE_RU: ${{ secrets.WEBFLOW_CMS_LOCALE_RU }}
+
+      - name: Save geocode cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: geocode-cache.json
+          key: geocode-cache-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save translate cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: translate-cache.json
+          key: translate-cache-${{ github.run_id }}-${{ github.run_attempt }}

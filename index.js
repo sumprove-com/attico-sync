@@ -91,6 +91,10 @@ const run = async () => {
       }
     }
 
+    // Persist pushedHash markers set during Step 4 — otherwise every run
+    // re-pushes every translated item to Webflow.
+    await saveTranslateCache();
+
     // ── Step 5: Unpublish items no longer in feed ──────────────────
     // cmsMap now only contains items that were NOT in the XML feed
     for (const [relper_id, item] of cmsMap) {

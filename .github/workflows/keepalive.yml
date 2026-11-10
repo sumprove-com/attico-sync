@@ -1,0 +1,26 @@
+name: Keepalive
+
+# GitHub auto-disables scheduled workflows after 60 days without repository
+# activity (scheduled runs themselves don't count). Re-enabling the workflows
+# through the API once a week resets that timer without creating commits.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1' # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-enable scheduled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in sync.yml keepalive.yml; do
+            gh api --method PUT "repos/${{ github.repository }}/actions/workflows/$wf/enable"
+            echo "Re-enabled $wf"
+          done
