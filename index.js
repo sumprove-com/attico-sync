@@ -16,6 +16,7 @@ import {
   createItem,
   updateItem,
   archiveItem,
+  deleteItem,
   buildFingerprint,
 } from './src/webflow.js';
 import { loadSyncState, saveSyncState } from './src/syncState.js';
@@ -23,6 +24,11 @@ import { loadSyncState, saveSyncState } from './src/syncState.js';
 // Skip removals when the feed shrinks below this share of the last known size
 // (protects the site from a partial/broken RELPER response).
 const MIN_FEED_RATIO = Number(process.env.MIN_FEED_RATIO ?? 0.7);
+
+// Archived items are deleted from the CMS after this many days, so they stop
+// counting toward the Webflow CMS item limit.
+const ARCHIVE_DELETE_DAYS = Number(process.env.ARCHIVE_DELETE_DAYS ?? 10);
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Index CMS items by RELPER ID. When several CMS items share one ID, keep the
@@ -75,7 +81,7 @@ const run = async () => {
   console.log(`[sync] DRY RUN: ${dryRun ? 'YES (no changes will be written)' : 'NO'}`);
   console.log('─'.repeat(60));
 
-  const stats = { created: 0, updated: 0, republished: 0, archived: 0, skipped: 0, errors: 0 };
+  const stats = { created: 0, updated: 0, republished: 0, archived: 0, deleted: 0, skipped: 0, errors: 0 };
   let failed = false;
   let state = null;
 
@@ -180,18 +186,62 @@ const run = async () => {
       );
       failed = true;
     } else {
+      // Archived, not-live items that are no longer needed (not in feed, or
+      // an extra duplicate copy) — candidates for deletion after the grace period.
+      const archivedEntries = [
+        ...[...cmsMap.entries()].map(([relper_id, item]) => ({ relper_id, item, duplicate: false })),
+        ...duplicates.map(([relper_id, item]) => ({ relper_id, item, duplicate: true })),
+      ].filter(({ item }) => item.isArchived && !liveIds.has(item.id));
+
+      // Forget archive dates of items that were republished or deleted elsewhere
+      const archivedIds = new Set(archivedEntries.map(({ item }) => item.id));
+      for (const id of Object.keys(state.archivedAt)) {
+        if (!archivedIds.has(id)) delete state.archivedAt[id];
+      }
+
       console.log(
         `[sync] ${notInFeed} CMS items not in feed, ${duplicates.length} duplicates — ${toRemove.length} need archiving`
       );
       for (const [relper_id, item] of toRemove) {
         try {
-          if (await archiveItem(item, relper_id, liveIds.has(item.id))) stats.archived++;
-          else stats.errors++;
+          if (await archiveItem(item, relper_id, liveIds.has(item.id))) {
+            stats.archived++;
+            if (!dryRun) state.archivedAt[item.id] = new Date().toISOString();
+          } else stats.errors++;
         } catch (err) {
           console.error(`[sync] Error archiving ${relper_id}: ${err.message}`);
           stats.errors++;
         }
       }
+
+      // ── Step 6: Delete items archived longer than ARCHIVE_DELETE_DAYS ──
+      // Items archived before this feature existed get their clock started now.
+      const now = Date.now();
+      const due = [];
+      for (const entry of archivedEntries) {
+        if (!state.archivedAt[entry.item.id]) state.archivedAt[entry.item.id] = new Date(now).toISOString();
+        const ageDays = Math.floor((now - Date.parse(state.archivedAt[entry.item.id])) / DAY_MS);
+        if (ageDays >= ARCHIVE_DELETE_DAYS) due.push({ ...entry, ageDays });
+      }
+
+      console.log(
+        `[sync] ${archivedEntries.length} archived items — ${due.length} archived ${ARCHIVE_DELETE_DAYS}+ days, deleting`
+      );
+      for (const { relper_id, item, duplicate, ageDays } of due) {
+        try {
+          if (await deleteItem(item, relper_id, ageDays)) {
+            stats.deleted++;
+            if (!dryRun) {
+              delete state.archivedAt[item.id];
+              if (!duplicate) delete state.items[relper_id];
+            }
+          } else stats.errors++;
+        } catch (err) {
+          console.error(`[sync] Error deleting ${relper_id}: ${err.message}`);
+          stats.errors++;
+        }
+      }
+
       if (!dryRun) state.lastFeedCount = properties.length;
     }
 
@@ -215,7 +265,7 @@ const run = async () => {
   console.log(`[sync] Done in ${duration}s`);
   console.log(
     `[sync] Created: ${stats.created} | Updated: ${stats.updated} | Republished: ${stats.republished} | ` +
-    `Archived: ${stats.archived} | Skipped: ${stats.skipped} | Errors: ${stats.errors}`
+    `Archived: ${stats.archived} | Deleted: ${stats.deleted} | Skipped: ${stats.skipped} | Errors: ${stats.errors}`
   );
   console.log('─'.repeat(60));
 

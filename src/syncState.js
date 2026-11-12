@@ -6,10 +6,12 @@ import { existsSync } from 'fs';
  *  - items: RELPER ID → fingerprint of the data last pushed to Webflow
  *  - lastFeedCount: feed size from the last run that applied removals,
  *    used to detect a partial/broken feed before archiving listings
+ *  - archivedAt: Webflow item ID → when the sync first saw it archived,
+ *    used to delete archived items after ARCHIVE_DELETE_DAYS
  */
 const STATE_FILE = './sync-state.json';
 
-const emptyState = () => ({ version: 1, lastFeedCount: null, items: {} });
+const emptyState = () => ({ version: 1, lastFeedCount: null, items: {}, archivedAt: {} });
 
 export const loadSyncState = async () => {
   if (!existsSync(STATE_FILE)) {

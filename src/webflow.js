@@ -538,4 +538,43 @@ export const archiveItem = async (item, relper_id, isLive) => {
   return true;
 };
 
+/**
+ * Permanently delete an archived (not live) item from the CMS so it stops
+ * counting toward the plan's CMS item limit. Not reversible — if the listing
+ * comes back to RELPER later, the sync simply creates it again.
+ */
+export const deleteItem = async (item, relper_id, ageDays) => {
+  const locales = getLocales();
+
+  if (process.env.DRY_RUN === 'true') {
+    console.log(
+      `[webflow] DRY RUN — would delete item ${item.id} (RELPER ID: ${relper_id}, archived ${ageDays}d) — ${item.fieldData?.name}`
+    );
+    return true;
+  }
+
+  const collectionId = process.env.WEBFLOW_COLLECTION_ID;
+  const res = await throttledFetch(
+    `${BASE}/collections/${collectionId}/items`,
+    {
+      method: 'DELETE',
+      headers: headers(),
+      body: JSON.stringify({
+        items: [{ id: item.id, cmsLocaleIds: locales.cmsLocaleIds }],
+      }),
+    }
+  );
+
+  if (!res.ok && res.status !== 404) {
+    const body = await res.text();
+    console.error(`[webflow] Delete failed for item ${item.id} (RELPER ID: ${relper_id}): ${res.status} — ${body}`);
+    return false;
+  }
+
+  console.log(
+    `[webflow] Deleted item ${item.id} (RELPER ID: ${relper_id}, archived ${ageDays}d) — ${item.fieldData?.name}`
+  );
+  return true;
+};
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
