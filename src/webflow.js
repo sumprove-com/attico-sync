@@ -1,13 +1,14 @@
 import crypto from 'crypto';
-import fetch from 'node-fetch';
+import fetch, { Blob, FormData } from 'node-fetch';
 import pLimit from 'p-limit';
 import { getLocaleText } from './parser.js';
 import { buildItemSlug } from './slug.js';
 
-const BASE = 'https://api.webflow.com/v2';
+// The overrides exist for the local tests, which run against a fake Webflow.
+const BASE = process.env.WEBFLOW_API_BASE || 'https://api.webflow.com/v2';
 
 const limit = pLimit(1);
-const REQUEST_DELAY_MS = 1100;
+const REQUEST_DELAY_MS = Number(process.env.WEBFLOW_REQUEST_DELAY_MS || 1100);
 const RETRYABLE_STATUS = new Set([500, 502, 503, 504]);
 const MAX_SERVER_RETRIES = 3;
 const SERVER_RETRY_DELAYS_MS = [5000, 15000, 30000];
@@ -226,7 +227,12 @@ export const fetchLiveItemIds = async () => {
   return ids;
 };
 
-const buildSharedFieldData = (prop) => ({
+/**
+ * photos: image URLs to write, or null to leave the photos in the CMS alone.
+ * Undefined fields are dropped from the JSON, and Webflow keeps the current
+ * value of any field missing from a PATCH.
+ */
+const buildSharedFieldData = (prop, photos) => ({
   'estate-id': Number(prop.relper_id),
   'property-type-3': prop.tip,
   transakcija: prop.transakcija,
@@ -236,8 +242,8 @@ const buildSharedFieldData = (prop) => ({
   location: prop.lokacija,
   street: prop.adresa,
   floor: prop.sprat,
-  images: prop.slike.map((url) => ({ url })),
-  'first-image': prop.prva_slika ? { url: prop.prva_slika } : null,
+  images: photos ? photos.map((url) => ({ url })) : undefined,
+  'first-image': photos ? (photos[0] ? { url: photos[0] } : null) : undefined,
   heating: prop.heating,
   beds: prop.beds,
   fridge: prop.fridge,
@@ -258,10 +264,10 @@ const buildSharedFieldData = (prop) => ({
   lng: prop.lng,
 });
 
-const buildFieldData = (prop, locale) => {
+const buildFieldData = (prop, locale, photos) => {
   const text = getLocaleText(prop, locale);
   return {
-    ...buildSharedFieldData(prop),
+    ...buildSharedFieldData(prop, photos),
     name: text.naziv,
     'description-plain': text.opis_plain,
     'description-rich': text.opis_html,
@@ -269,17 +275,24 @@ const buildFieldData = (prop, locale) => {
 };
 
 /**
- * Hash of everything we send to Webflow for this property (all locales).
+ * Hash of the listing data we send to Webflow (all locales), without photos.
+ * Photos are tracked separately so a price change doesn't re-send them.
  * Compared with the hash stored after the last successful push, so we only
  * update items whose RELPER data actually changed. Comparing with Webflow's
  * own fieldData doesn't work: Webflow rehosts images on its CDN, so image
  * URLs never match the RELPER URLs.
  */
-export const buildFingerprint = (prop) => {
+export const buildFingerprint = (prop, photos = null) => {
   const locales = getLocales();
-  const payload = locales.keys.map((locale) => [locale, buildFieldData(prop, locale)]);
+  const payload = locales.keys.map((locale) => [locale, buildFieldData(prop, locale, photos)]);
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 };
+
+/**
+ * Fingerprint format used before photos were tracked separately. Lets the
+ * first run after the upgrade recognise unchanged listings and skip them.
+ */
+export const buildLegacyFingerprint = (prop) => buildFingerprint(prop, prop.slike);
 
 const logLocaleFallback = (prop, locale) => {
   if (locale === 'sr' || !prop.locale_fallback?.[locale]) return;
@@ -290,12 +303,12 @@ const logLocaleFallback = (prop, locale) => {
 
 const previewFieldData = (fieldData) => ({
   ...fieldData,
-  images: `[${fieldData.images.length} images]`,
+  images: fieldData.images ? `[${fieldData.images.length} images]` : '[unchanged — not sent]',
 });
 
-const logDryRunFieldData = (action, prop, locale, locales) => {
+const logDryRunFieldData = (action, prop, locale, locales, photos) => {
   logLocaleFallback(prop, locale);
-  const fieldData = buildFieldData(prop, locale);
+  const fieldData = buildFieldData(prop, locale, photos);
   if (action === 'create' && locale === 'sr') {
     fieldData.slug = buildItemSlug(prop);
     console.log(
@@ -346,7 +359,7 @@ const publishItems = async (collectionId, itemId, locales) => {
   return true;
 };
 
-const patchItemLocales = async (collectionId, itemId, prop, locales, localeKeys) => {
+const patchItemLocales = async (collectionId, itemId, prop, locales, localeKeys, photos) => {
   const items = localeKeys.map((locale) => {
     logLocaleFallback(prop, locale);
     return {
@@ -356,7 +369,7 @@ const patchItemLocales = async (collectionId, itemId, prop, locales, localeKeys)
       // listings that were archived/unpublished and came back to RELPER.
       isDraft: false,
       isArchived: false,
-      fieldData: buildFieldData(prop, locale),
+      fieldData: buildFieldData(prop, locale, photos),
     };
   });
 
@@ -378,12 +391,12 @@ const patchItemLocales = async (collectionId, itemId, prop, locales, localeKeys)
   return true;
 };
 
-export const createItem = async (prop) => {
+export const createItem = async (prop, photos) => {
   const locales = getLocales();
 
   if (process.env.DRY_RUN === 'true') {
     for (const locale of locales.keys) {
-      logDryRunFieldData('create', prop, locale, locales);
+      logDryRunFieldData('create', prop, locale, locales, photos);
     }
     return true;
   }
@@ -400,7 +413,7 @@ export const createItem = async (prop) => {
         isArchived: false,
         isDraft: false,
         fieldData: {
-          ...buildFieldData(prop, 'sr'),
+          ...buildFieldData(prop, 'sr', photos),
           slug: buildItemSlug(prop),
         },
       }),
@@ -423,7 +436,7 @@ export const createItem = async (prop) => {
 
   const secondaryLocales = locales.keys.filter((key) => key !== 'sr');
   if (secondaryLocales.length > 0) {
-    const patched = await patchItemLocales(collectionId, itemId, prop, locales, secondaryLocales);
+    const patched = await patchItemLocales(collectionId, itemId, prop, locales, secondaryLocales, photos);
     if (!patched) {
       console.warn(`[webflow] Created ${itemId} but secondary locale patch failed for ${prop.relper_id}`);
       return false;
@@ -443,18 +456,19 @@ export const createItem = async (prop) => {
   return false;
 };
 
-export const updateItem = async (itemId, prop) => {
+/** photos: URLs to write, or null when the listing's photos didn't change. */
+export const updateItem = async (itemId, prop, photos) => {
   const locales = getLocales();
 
   if (process.env.DRY_RUN === 'true') {
     for (const locale of locales.keys) {
-      logDryRunFieldData('update', prop, locale, locales);
+      logDryRunFieldData('update', prop, locale, locales, photos);
     }
     return true;
   }
 
   const collectionId = process.env.WEBFLOW_COLLECTION_ID;
-  const patched = await patchItemLocales(collectionId, itemId, prop, locales, locales.keys);
+  const patched = await patchItemLocales(collectionId, itemId, prop, locales, locales.keys, photos);
   if (!patched) return false;
 
   const published = await publishItems(collectionId, itemId, locales);
@@ -575,6 +589,99 @@ export const deleteItem = async (item, relper_id, ageDays) => {
     `[webflow] Deleted item ${item.id} (RELPER ID: ${relper_id}, archived ${ageDays}d) — ${item.fieldData?.name}`
   );
   return true;
+};
+
+/** The token can't upload assets — pointless to retry for every photo. */
+export class AssetPermissionError extends Error {}
+
+const waitUntilHosted = async (url) => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const res = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(15000) }).catch(() => null);
+    if (res?.ok) return;
+    await sleep(1000 * (attempt + 1));
+  }
+  throw new Error(`uploaded asset is not reachable: ${url}`);
+};
+
+/** Upload a WebP file to the site's assets and return its public URL. */
+export const uploadAsset = async ({ fileName, data, width, height }) => {
+  const siteId = process.env.WEBFLOW_SITE_ID;
+  if (!siteId) throw new AssetPermissionError('WEBFLOW_SITE_ID is required to upload photos');
+
+  const res = await throttledFetch(`${BASE}/sites/${siteId}/assets`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({
+      fileName,
+      fileHash: crypto.createHash('md5').update(data).digest('hex'),
+      size: data.length,
+      width,
+      height,
+      ...(process.env.WEBFLOW_ASSET_FOLDER_ID && { parentFolder: process.env.WEBFLOW_ASSET_FOLDER_ID }),
+    }),
+  });
+
+  if (res.status === 401 || res.status === 403) {
+    throw new AssetPermissionError(
+      `Webflow refused the photo upload (${res.status}) — add the assets:write scope to WEBFLOW_API_TOKEN`
+    );
+  }
+  if (!res.ok) throw new Error(`asset create failed: ${res.status} — ${await res.text()}`);
+
+  const asset = await res.json();
+  if (!asset.hostedUrl) throw new Error('asset response has no hostedUrl');
+
+  // No uploadUrl → Webflow already has this exact file
+  if (asset.uploadUrl) {
+    const form = new FormData();
+    for (const [key, value] of Object.entries(asset.uploadDetails ?? {})) form.append(key, value);
+    form.append('file', new Blob([data], { type: 'image/webp' }), fileName);
+    const upload = await fetch(asset.uploadUrl, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!upload.ok) throw new Error(`asset upload failed: ${upload.status} — ${await upload.text()}`);
+  }
+
+  // Webflow silently skips CMS images it can't download, so wait for the file
+  await waitUntilHosted(asset.hostedUrl);
+  return asset.hostedUrl;
+};
+
+/** Dry-run helper: show whether the token has every scope the sync can need. */
+export const logTokenScopes = async () => {
+  const res = await throttledFetch(`${BASE}/token/introspect`, { headers: headers() });
+  if (!res.ok) {
+    console.warn(`[webflow] Could not read token scopes: ${res.status}`);
+    return;
+  }
+  const scope = (await res.json()).authorization?.scope ?? '';
+  const granted = new Set(Array.isArray(scope) ? scope : scope.split(/[\s,]+/));
+  const needed = ['cms:read', 'cms:write', 'sites:read', 'assets:write', 'sites:write'];
+  console.log(`[webflow] Token scopes: ${needed.map((s) => `${s}=${granted.has(s) ? 'yes' : 'NO'}`).join(', ')}`);
+};
+
+export const fetchCustomDomains = async () => {
+  const res = await throttledFetch(`${BASE}/sites/${process.env.WEBFLOW_SITE_ID}/custom_domains`, {
+    headers: headers(),
+  });
+  if (!res.ok) throw new Error(`[webflow] fetchCustomDomains failed: ${res.status} — ${await res.text()}`);
+  return (await res.json()).customDomains ?? [];
+};
+
+/** Publish the whole site, including pending Designer changes. */
+export const publishSite = async (target) => {
+  const res = await throttledFetch(`${BASE}/sites/${process.env.WEBFLOW_SITE_ID}/publish`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify(target),
+  });
+  if (!res.ok) {
+    throw new Error(
+      `[webflow] Site publish failed: ${res.status} — ${await res.text()} (the token needs the sites:write scope)`
+    );
+  }
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

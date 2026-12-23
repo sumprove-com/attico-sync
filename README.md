@@ -183,6 +183,44 @@ Private repos include 2,000 GitHub Actions minutes/month on the free plan. This 
 
 ---
 
+## Photos (WebP)
+
+RELPER photos are converted to WebP (`src/images.js`), uploaded to the site's Webflow assets, and the CMS imports them from there.
+
+- The API token needs the `assets:write` scope. Without it listings still sync with the original photos, but the run ends with an error.
+- Photos are tracked separately from other listing data. A price or text change does not re-send them, so photos converted inside Webflow stay as they are.
+- If RELPER changes a photo's URL but not the photo itself, nothing is re-sent.
+- If one photo can't be converted, the original is used and the conversion is retried on the next run.
+- The first run after this change leaves photos of unchanged listings alone. Convert those once in Webflow (CMS → More options → Compress assets → WebP).
+- Optional: set the repository variable `WEBFLOW_ASSET_FOLDER_ID` to keep the uploads in one asset folder.
+
+## Daily site publish (off by default)
+
+Webflow refreshes the sitemap only on a full-site publish. When enabled, the first successful sync of the day (Serbian time) publishes the whole site.
+
+**This publishes everything pending in the Designer, including unapproved pages.**
+
+Repository → **Settings** → **Secrets and variables** → **Actions** → **Variables**:
+
+| Variable | Value |
+|---|---|
+| `DAILY_SITE_PUBLISH` | `true` to enable; anything else, or no variable, keeps it off |
+| `SITE_PUBLISH_DOMAINS` | Comma-separated domains, e.g. `www.example.com,webflow.io`. Default: `webflow.io` only |
+
+The API token needs the `sites:write` scope (and `sites:read` for custom domains).
+
+---
+
+## Tests
+
+```bash
+npm test
+```
+
+Runs the whole sync against a fake RELPER and a fake Webflow on localhost. No real service is contacted.
+
+---
+
 ## Geocode cache
 
 `geocode-cache.json` is created automatically and maps address strings → `{ lat, lng }`.
@@ -201,7 +239,9 @@ Private repos include 2,000 GitHub Actions minutes/month on the free plan. This 
 
 ## Error handling
 
-- If the XML feed is unreachable → logs error, skips the run, does NOT touch existing CMS items
+- If the XML feed is unreachable, empty, cut off, or has no valid listings → the run stops with an error and changes nothing
+- If the feed has more than 10% fewer listings than last time → same; run the workflow with `force_removals` if the drop is real
+- A listing is archived only after it is missing from two feeds in a row
 - If a single property fails → logs error, continues with the rest
 - If Webflow rate limits → waits for `retry-after` header duration, then retries once
 - Unpublish (not delete) for properties removed from the feed — client can restore manually in Webflow

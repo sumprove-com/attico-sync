@@ -7,7 +7,8 @@
     "start": "node index.js",
     "sync": "node index.js",
     "locales": "node scripts/fetch-locale-ids.mjs",
-    "test:dry-run": "node scripts/test-dry-run.mjs"
+    "test:dry-run": "node scripts/test-dry-run.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "keywords": [],
   "author": "",
@@ -17,6 +18,7 @@
     "dotenv": "^17.4.2",
     "node-fetch": "^3.3.2",
     "p-limit": "^7.3.0",
+    "sharp": "^0.35.6",
     "xml2js": "^0.6.2"
   }
 }

@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
       force_removals:
-        description: 'Archive removed listings even if the feed shrank by more than 30%'
+        description: 'Archive removed listings right away, even if the feed shrank by more than 10%'
         type: boolean
         default: false
 
@@ -80,6 +80,11 @@ jobs:
           TRANSLATE_ENABLED: ${{ secrets.TRANSLATE_ENABLED }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || secrets.DRY_RUN }}
           FORCE_REMOVALS: ${{ inputs.force_removals && 'true' || 'false' }}
+          # Repository variables (Settings → Secrets and variables → Actions → Variables).
+          # The daily full-site publish stays off until DAILY_SITE_PUBLISH is "true".
+          DAILY_SITE_PUBLISH: ${{ vars.DAILY_SITE_PUBLISH }}
+          SITE_PUBLISH_DOMAINS: ${{ vars.SITE_PUBLISH_DOMAINS }}
+          WEBFLOW_ASSET_FOLDER_ID: ${{ vars.WEBFLOW_ASSET_FOLDER_ID }}
           WEBFLOW_CMS_LOCALE_SR: ${{ secrets.WEBFLOW_CMS_LOCALE_SR }}
           WEBFLOW_CMS_LOCALE_EN: ${{ secrets.WEBFLOW_CMS_LOCALE_EN }}
           WEBFLOW_CMS_LOCALE_RU: ${{ secrets.WEBFLOW_CMS_LOCALE_RU }}
