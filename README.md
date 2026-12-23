@@ -183,6 +183,14 @@ Private repos include 2,000 GitHub Actions minutes/month on the free plan. This 
 
 ---
 
+## Property type and transaction labels
+
+Webflow Option fields can't have translated option names, so the sync also fills two plain text fields per locale: `tip-prikaz` and `transakcija-prikaz` (translations are in `src/labels.js`). Show these on the site. Keep the listing filter on the Option fields, which stay Serbian in every locale.
+
+A dry run reports any field the sync writes that is missing from the CMS collection.
+
+---
+
 ## Photos (WebP)
 
 RELPER photos are converted to WebP (`src/images.js`), uploaded to the site's Webflow assets, and the CMS imports them from there.

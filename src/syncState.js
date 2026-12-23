@@ -8,7 +8,6 @@ import { existsSync } from 'fs';
  *      photoUrls     hash of the RELPER photo URLs
  *      photoContent  hash of the photo files (null = not known yet)
  *      photosPending true when some photo couldn't be converted to WebP
- *    A plain string is a fingerprint from before photos were tracked separately.
  *  - photos: RELPER photo URL → { sha, url } of its WebP copy in Webflow
  *  - missing: RELPER ID → number of runs in a row it was absent from the feed
  *  - lastSitePublish: day of the last full-site publish

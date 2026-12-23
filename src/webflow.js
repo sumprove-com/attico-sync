@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fetch, { Blob, FormData } from 'node-fetch';
 import pLimit from 'p-limit';
+import { transactionLabel, typeLabel } from './labels.js';
 import { getLocaleText } from './parser.js';
 import { buildItemSlug } from './slug.js';
 
@@ -271,6 +272,8 @@ const buildFieldData = (prop, locale, photos) => {
     name: text.naziv,
     'description-plain': text.opis_plain,
     'description-rich': text.opis_html,
+    'tip-prikaz': typeLabel(prop.tip, locale),
+    'transakcija-prikaz': transactionLabel(prop.transakcija, locale),
   };
 };
 
@@ -282,17 +285,11 @@ const buildFieldData = (prop, locale, photos) => {
  * own fieldData doesn't work: Webflow rehosts images on its CDN, so image
  * URLs never match the RELPER URLs.
  */
-export const buildFingerprint = (prop, photos = null) => {
+export const buildFingerprint = (prop) => {
   const locales = getLocales();
-  const payload = locales.keys.map((locale) => [locale, buildFieldData(prop, locale, photos)]);
+  const payload = locales.keys.map((locale) => [locale, buildFieldData(prop, locale, null)]);
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 };
-
-/**
- * Fingerprint format used before photos were tracked separately. Lets the
- * first run after the upgrade recognise unchanged listings and skip them.
- */
-export const buildLegacyFingerprint = (prop) => buildFingerprint(prop, prop.slike);
 
 const logLocaleFallback = (prop, locale) => {
   if (locale === 'sr' || !prop.locale_fallback?.[locale]) return;
@@ -660,6 +657,24 @@ export const logTokenScopes = async () => {
   const granted = new Set(Array.isArray(scope) ? scope : scope.split(/[\s,]+/));
   const needed = ['cms:read', 'cms:write', 'sites:read', 'assets:write', 'sites:write'];
   console.log(`[webflow] Token scopes: ${needed.map((s) => `${s}=${granted.has(s) ? 'yes' : 'NO'}`).join(', ')}`);
+};
+
+/** Dry-run helper: show fields the sync writes that the CMS collection doesn't have. */
+export const checkCollectionFields = async (prop) => {
+  const res = await throttledFetch(`${BASE}/collections/${process.env.WEBFLOW_COLLECTION_ID}`, { headers: headers() });
+  if (!res.ok) {
+    console.warn(`[webflow] Could not read the collection fields: ${res.status}`);
+    return;
+  }
+  const existing = new Set((await res.json()).fields.map((field) => field.slug));
+  const written = Object.keys(buildFieldData(prop, 'sr', prop.slike));
+  const missing = written.filter((slug) => !existing.has(slug));
+  if (missing.length === 0) {
+    console.log(`[webflow] Collection fields: all ${written.length} found`);
+  } else {
+    const unused = [...existing].filter((slug) => !written.includes(slug));
+    console.error(`[webflow] Collection fields MISSING: ${missing.join(', ')} (not used by the sync: ${unused.join(', ')})`);
+  }
 };
 
 export const fetchCustomDomains = async () => {
