@@ -96,6 +96,8 @@ const setup = async (t, ids = [1, 2]) => {
     }
     if (path === '/v2/token/introspect')
       return json(200, { authorization: { scope: 'cms:read,cms:write,sites:read,assets:write' } });
+    if (path === '/v2/collections/col')
+      return json(200, { fields: [{ slug: 'name' }, { slug: 'tip-prikaz' }, { slug: 'other' }] });
     if (path === '/v2/sites/site/custom_domains')
       return json(200, { customDomains: [{ id: 'dom1', url: 'www.example.test' }] });
     if (path === '/v2/sites/site/publish') {
@@ -108,7 +110,7 @@ const setup = async (t, ids = [1, 2]) => {
       return json(200, { items: [...w.live].map((id) => ({ id })) });
     if (path === `${items}/bulk`) {
       const id = `item-${data.fieldData['estate-id']}`;
-      w.items.set(id, { id, isArchived: false, fieldData: data.fieldData });
+      w.items.set(id, { id, isArchived: false, fieldData: { ...data.fieldData } });
       w.creates.push(data.fieldData);
       return json(202, { items: [{ id }] });
     }
@@ -238,24 +240,33 @@ test('sync', { concurrency: 6 }, async (t) => {
       assert.deepEqual(w.writes(), []);
     }),
 
-    it('upgrade from the old state leaves converted photos alone', async (t) => {
+    it('type and transaction labels are translated, option values stay Serbian', async (t) => {
+      const w = await setup(t, [1]);
+      ok(await w.run());
+      const byLocale = Object.fromEntries([['sr', w.creates[0]], ...w.patches.map((p) => [p.cmsLocaleId, p.fieldData])]);
+      const labels = { sr: ['Stan', 'Prodaja'], en: ['Apartment', 'Sale'], ru: ['Квартира', 'Продажа'] };
+      for (const [locale, [type, transaction]] of Object.entries(labels)) {
+        const f = byLocale[locale];
+        assert.equal(f['tip-prikaz'], type);
+        assert.equal(f['transakcija-prikaz'], transaction);
+        assert.equal(f['property-type-3'], 'Stan');
+        assert.equal(f.transakcija, 'Prodaja');
+      }
+    }),
+
+    it('new fields reach existing listings once, without photos', async (t) => {
       const w = await setup(t);
       ok(await w.run());
-      // Old-format state: plain fingerprints, exactly as the previous version wrote them
-      const { buildLegacyFingerprint, fetchSiteLocales } = await import('../src/webflow.js');
-      const { parseProperties } = await import('../src/parser.js');
-      const { parseStringPromise } = await import('xml2js');
-      Object.assign(process.env, { WEBFLOW_CMS_LOCALE_SR: 'sr', WEBFLOW_CMS_LOCALE_EN: 'en', WEBFLOW_CMS_LOCALE_RU: 'ru' });
-      await fetchSiteLocales();
-      const xml = await (await fetch(`${w.base}/feed`)).text();
-      const raw = (await parseStringPromise(xml, { explicitArray: false, trim: true, emptyTag: null })).listings.listing;
-      const old = Object.fromEntries(parseProperties(raw).map((p) => [p.relper_id, buildLegacyFingerprint(p)]));
-      await writeFile(w.statePath, JSON.stringify({ version: 1, lastFeedCount: 2, items: old, archivedAt: {} }));
+      // State as left by the version before a field was added: other data hash
+      const state = await w.state();
+      for (const item of Object.values(state.items)) item.data = 'before';
+      await writeFile(w.statePath, JSON.stringify(state));
+      ok(await w.run());
+      assert.equal(w.patches.length, 6);
+      assert.ok(w.patches.every((p) => p.fieldData['tip-prikaz'] && !('images' in p.fieldData)));
+      assert.equal(w.downloads, 0);
       ok(await w.run());
       assert.deepEqual(w.writes(), []);
-      w.listings[0].price = 5;
-      ok(await w.run());
-      assert.ok(w.patches.length === 3 && w.patches.every((p) => !('images' in p.fieldData)));
     }),
 
     it('broken photo falls back to the original, then is fixed on a later run', async (t) => {
@@ -372,6 +383,7 @@ test('sync', { concurrency: 6 }, async (t) => {
       const r = await w.run({ DRY_RUN: 'true' });
       ok(r);
       assert.match(r.out, /assets:write=yes, sites:write=NO/);
+      assert.match(r.out, /MISSING: .*transakcija-prikaz.*not used by the sync: other/);
       assert.deepEqual(w.writes(), []);
       assert.equal(w.downloads, 0);
     }),

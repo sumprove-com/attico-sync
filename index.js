@@ -18,7 +18,7 @@ import {
   archiveItem,
   deleteItem,
   buildFingerprint,
-  buildLegacyFingerprint,
+  checkCollectionFields,
   logTokenScopes,
 } from './src/webflow.js';
 import { preparePhotos, hashList } from './src/images.js';
@@ -90,15 +90,6 @@ const planUpdate = async (prop, previous, { state, dryRun, photoRun }) => {
   const data = buildFingerprint(prop);
   const photoUrls = hashList(prop.slike);
 
-  // First run after the upgrade: nothing changed → adopt the listing as it is,
-  // so photos already converted in Webflow are not replaced.
-  if (typeof previous === 'string') {
-    previous =
-      previous === buildLegacyFingerprint(prop)
-        ? { data, photoUrls, photoContent: null, photosPending: false }
-        : null;
-  }
-
   const sendData = previous?.data !== data;
   const sameUrls = previous?.photoUrls === photoUrls;
   if (sameUrls && !previous.photosPending) {
@@ -145,7 +136,10 @@ const run = async () => {
 
     // ── Step 1b: Resolve Webflow locale IDs (sr / en / ru) ───────
     await fetchSiteLocales();
-    if (dryRun) await logTokenScopes();
+    if (dryRun) {
+      await logTokenScopes();
+      await checkCollectionFields(properties[0]);
+    }
 
     // ── Step 2: Fetch existing Webflow CMS items + live status ────
     const cmsItems = await fetchCMSItems();
