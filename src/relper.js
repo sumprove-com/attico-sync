@@ -2,6 +2,8 @@ import fetch from 'node-fetch';
 import { readFile } from 'fs/promises';
 import { parseStringPromise } from 'xml2js';
 
+const FEED_TIMEOUT_MS = Number(process.env.RELPER_TIMEOUT_MS || 60000);
+
 /**
  * Fetch and parse RELPER XML feed.
  *
@@ -19,7 +21,7 @@ export const fetchFeed = async () => {
   } else {
     console.log(`[relper] Fetching feed: ${feedUrl}`);
 
-    const res = await fetch(feedUrl, { timeout: 15000 });
+    const res = await fetch(feedUrl, { signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
 
     if (!res.ok) {
       throw new Error(`RELPER feed fetch failed: ${res.status} ${res.statusText}`);
@@ -28,6 +30,8 @@ export const fetchFeed = async () => {
     rawXml = await res.text();
   }
 
+  if (!rawXml.trim()) throw new Error('RELPER feed is empty');
+
   const parsed = await parseStringPromise(rawXml, {
     explicitArray: false,  // don't wrap single values in arrays
     trim: true,
@@ -35,7 +39,7 @@ export const fetchFeed = async () => {
   });
 
   // xml2js wraps everything in the root element name
-  const root = parsed.listings || parsed.nekretnine || parsed.properties || parsed.oglasi;
+  const root = parsed && (parsed.listings || parsed.nekretnine || parsed.properties || parsed.oglasi);
   if (!root) {
     throw new Error('[relper] Unexpected XML structure — root element not found. Check mock-feed.xml field names against real feed.');
   }
