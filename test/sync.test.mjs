@@ -46,8 +46,9 @@ const setup = async (t, ids = [1, 2]) => {
   const feed = () =>
     `<listings>${w.listings
       .map(
-        (l) => `<listing><property_id>${l.id}</property_id><purpose_id>2</purpose_id><property_name>Stan ${l.id}</property_name>
-<property_price>${l.price}</property_price><property_type>Stan</property_type><deleted>0</deleted>
+        (l) => `<listing><property_id>${l.id}</property_id><purpose_id>2</purpose_id><property_name>Stan ${l.id}</property_name><property_name_en>${l.nameEn ?? ''}</property_name_en>
+<property_price>${l.price}</property_price><property_type>${l.type ?? 'Stan'}</property_type>
+<property_surface>${l.surface ?? 50}</property_surface><structure>${l.structure ?? ''}</structure><deleted>0</deleted>
 <property_location_lat>45.25123</property_location_lat><property_location_lng>19.83123</property_location_lng>
 <images>${l.photos.map((p) => `<image>${w.base}${p}</image>`).join('')}</images></listing>`
       )
@@ -119,6 +120,7 @@ const setup = async (t, ids = [1, 2]) => {
       return json(202, {});
     }
     if (req.method === 'PATCH' && path === items) {
+      if (data.items.some((p) => p.fieldData.name.length > 256)) return json(400, { code: 'validation_error' });
       for (const p of data.items) {
         const item = w.items.get(p.id);
         Object.assign(item.fieldData, p.fieldData);
@@ -252,6 +254,44 @@ test('sync', { concurrency: 6 }, async (t) => {
         assert.equal(f['property-type-3'], 'Stan');
         assert.equal(f.transakcija, 'Prodaja');
       }
+    }),
+
+    it('a translated title over 256 characters is shortened at a word', async (t) => {
+      const w = await setup(t, [1, 2]);
+      w.listings[0].nameEn = 'Three-room apartment '.repeat(13).trim(); // 272
+      w.listings[1].nameEn = 'x'.repeat(256);
+      ok(await w.run());
+      const name = (id) => w.patches.find((p) => p.id === id && p.cmsLocaleId === 'en').fieldData.name;
+      assert.equal(name('item-1'), `${'Three-room apartment '.repeat(12).trim()}…`);
+      assert.equal(name('item-2'), 'x'.repeat(256));
+    }),
+
+    it('half rooms are sent as decimals', async (t) => {
+      const w = await setup(t, [1, 2]);
+      w.listings[0].structure = '0.5';
+      w.listings[1].structure = '2.5';
+      ok(await w.run());
+      assert.deepEqual(w.creates.map((f) => f.room), [0.5, 2.5]);
+    }),
+
+    it('land priced per m² gets the total price and a display text', async (t) => {
+      const w = await setup(t, [1, 2, 3, 4]);
+      Object.assign(w.listings[0], { type: 'Građevinsko zemljište', price: 140, surface: 12009 });
+      Object.assign(w.listings[1], { type: 'Građevinsko zemljište', price: 250000, surface: 452 });
+      Object.assign(w.listings[2], { type: 'Stan', price: 350, surface: 40 });
+      Object.assign(w.listings[3], { type: 'Nepoznat tip', price: 350, surface: 40 });
+      ok(await w.run());
+      assert.deepEqual(
+        w.creates.map((f) => [f.price, f['cena-prikaz']]),
+        [[1681260, '140 €/m²'], [250000, null], [350, null], [350, null]]
+      );
+      assert.ok(w.patches.filter((p) => p.id === 'item-1').every((p) => p.fieldData['cena-prikaz'] === '140 €/m²'));
+
+      // Price corrected in RELPER to the total → the text is cleared
+      w.listings[0].price = 1681260;
+      ok(await w.run());
+      assert.equal(w.patches.length, 3);
+      assert.ok(w.patches.every((p) => p.fieldData.price === 1681260 && p.fieldData['cena-prikaz'] === null));
     }),
 
     it('new fields reach existing listings once, without photos', async (t) => {

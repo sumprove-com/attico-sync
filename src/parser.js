@@ -21,6 +21,12 @@ const TIP_MAP = {
 
 const DEFAULT_TIP = 'Plac';
 
+const LAND_TYPES = new Set(['Plac', 'Gradjevinsko zemljiste']);
+
+// Land for sale is sometimes entered in RELPER with the price per m² instead of
+// the total. No plot sells for less than this in total, so a lower price is per m².
+const MAX_LAND_PRICE_PER_M2 = 1000;
+
 const PURPOSE_MAP = {
   '1': 'Iznajmljivanje',
   '2': 'Prodaja',
@@ -30,6 +36,19 @@ const str = (val) => (val != null ? String(val).trim() : '');
 const num = (val) => {
   const n = parseFloat(str(val));
   return isNaN(n) ? null : n;
+};
+
+/**
+ * Returns the total price and, for land priced per m², the text shown instead
+ * of it (e.g. "140 €/m²"). Everything else keeps its price and has no text.
+ */
+const parsePrice = ({ price, surface, isLandForSale }) => {
+  const perM2 = isLandForSale && price > 0 && price < MAX_LAND_PRICE_PER_M2 && surface > 0;
+  if (!perM2) return { cena: price, cena_prikaz: null };
+  return {
+    cena: Math.round(price * surface),
+    cena_prikaz: `${String(price).replace('.', ',')} €/m²`,
+  };
 };
 
 const parseElementSet = (container, key) => {
@@ -58,6 +77,14 @@ export const parseProperty = (raw) => {
   const tip = TIP_MAP[tip_raw] || DEFAULT_TIP;
 
   const transakcija = PURPOSE_MAP[str(raw.purpose_id)] || null;
+
+  const kvadratura = num(raw.property_surface);
+  const { cena, cena_prikaz } = parsePrice({
+    price: num(raw.property_price),
+    surface: kvadratura,
+    // TIP_MAP, not `tip`: unknown types fall back to 'Plac' and aren't land
+    isLandForSale: LAND_TYPES.has(TIP_MAP[tip_raw]) && transakcija === 'Prodaja',
+  });
 
   const ulica = str(raw.property_street);
   const broj = str(raw.property_street_number);
@@ -104,8 +131,9 @@ export const parseProperty = (raw) => {
     naziv_ru,
     tip,
     transakcija,
-    cena: num(raw.property_price),
-    kvadratura: num(raw.property_surface),
+    cena,
+    cena_prikaz,
+    kvadratura,
     broj_soba: num(raw.structure),
     sprat: floor ? `${floor}${floors ? `/${floors}` : ''}` : null,
     lokacija,

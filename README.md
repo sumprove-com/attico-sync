@@ -191,6 +191,16 @@ A dry run reports any field the sync writes that is missing from the CMS collect
 
 ---
 
+## Land priced per m²
+
+When land for sale (`Plac`, `Građevinsko zemljište`) has a price under 1,000 € in RELPER, that price is per m². The sync writes the total (price × surface) to `price`, which the filter and the schema use, and the text to show on the site (e.g. `140 €/m²`) to `cena-prikaz`. For every other listing `cena-prikaz` is empty.
+
+## Rooms
+
+RELPER sends half rooms (`0.5`, `1.5`, `2.5`…). The CMS field `Room` must have the format **Any format**. With **Integer** Webflow rounds them up and the room filter breaks.
+
+---
+
 ## Photos (WebP)
 
 RELPER photos are converted to WebP (`src/images.js`), uploaded to the site's Webflow assets, and the CMS imports them from there.
