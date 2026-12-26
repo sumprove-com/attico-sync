@@ -240,6 +240,7 @@ const buildSharedFieldData = (prop, photos) => ({
   room: prop.broj_soba,
   'square-footage': prop.kvadratura != null ? String(prop.kvadratura) : null,
   price: prop.cena,
+  'cena-prikaz': prop.cena_prikaz,
   location: prop.lokacija,
   street: prop.adresa,
   floor: prop.sprat,
@@ -265,11 +266,22 @@ const buildSharedFieldData = (prop, photos) => ({
   lng: prop.lng,
 });
 
+// Webflow rejects the whole item, in all locales, when a name is longer. A
+// translation can go over the limit even when the Serbian title fits.
+const MAX_NAME_LENGTH = 256;
+
+const fitName = (name) => {
+  if (!name || name.length <= MAX_NAME_LENGTH) return name;
+  const cut = name.slice(0, MAX_NAME_LENGTH - 1);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${(lastSpace > 0 ? cut.slice(0, lastSpace) : cut).replace(/[\s,;:–-]+$/, '')}…`;
+};
+
 const buildFieldData = (prop, locale, photos) => {
   const text = getLocaleText(prop, locale);
   return {
     ...buildSharedFieldData(prop, photos),
-    name: text.naziv,
+    name: fitName(text.naziv),
     'description-plain': text.opis_plain,
     'description-rich': text.opis_html,
     'tip-prikaz': typeLabel(prop.tip, locale),

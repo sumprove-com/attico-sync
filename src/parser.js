@@ -21,6 +21,12 @@ const TIP_MAP = {
 
 const DEFAULT_TIP = 'Plac';
 
+const LAND_TYPES = new Set(['Plac', 'Gradjevinsko zemljiste']);
+
+// Land for sale is sometimes entered in RELPER with the price per m² instead of
+// the total. No plot sells for less than this in total, so a lower price is per m².
+const MAX_LAND_PRICE_PER_M2 = 1000;
+
 const PURPOSE_MAP = {
   '1': 'Iznajmljivanje',
   '2': 'Prodaja',
@@ -31,6 +37,26 @@ const num = (val) => {
   const n = parseFloat(str(val));
   return isNaN(n) ? null : n;
 };
+
+/**
+ * Returns the total price and, for land priced per m², the text shown instead
+ * of it (e.g. "140 €/m²"). Everything else keeps its price and has no text.
+ */
+const parsePrice = ({ price, surface, isLandForSale }) => {
+  const perM2 = isLandForSale && price > 0 && price < MAX_LAND_PRICE_PER_M2 && surface > 0;
+  if (!perM2) return { cena: price, cena_prikaz: null };
+  return {
+    cena: Math.round(price * surface),
+    cena_prikaz: `${String(price).replace('.', ',')} €/m²`,
+  };
+};
+
+/**
+ * Studios count as 0.5 rooms in the site filter, but RELPER often has them
+ * entered as 1, so a flat with 1 room and "garsonjera" in the title gets 0.5.
+ */
+const parseRooms = ({ rooms, tip_raw, naziv }) =>
+  rooms === 1 && TIP_MAP[tip_raw] === 'Stan' && /garsonjer/i.test(naziv) ? 0.5 : rooms;
 
 const parseElementSet = (container, key) => {
   const els = container?.[key];
@@ -58,6 +84,14 @@ export const parseProperty = (raw) => {
   const tip = TIP_MAP[tip_raw] || DEFAULT_TIP;
 
   const transakcija = PURPOSE_MAP[str(raw.purpose_id)] || null;
+
+  const kvadratura = num(raw.property_surface);
+  const { cena, cena_prikaz } = parsePrice({
+    price: num(raw.property_price),
+    surface: kvadratura,
+    // TIP_MAP, not `tip`: unknown types fall back to 'Plac' and aren't land
+    isLandForSale: LAND_TYPES.has(TIP_MAP[tip_raw]) && transakcija === 'Prodaja',
+  });
 
   const ulica = str(raw.property_street);
   const broj = str(raw.property_street_number);
@@ -104,9 +138,10 @@ export const parseProperty = (raw) => {
     naziv_ru,
     tip,
     transakcija,
-    cena: num(raw.property_price),
-    kvadratura: num(raw.property_surface),
-    broj_soba: num(raw.structure),
+    cena,
+    cena_prikaz,
+    kvadratura,
+    broj_soba: parseRooms({ rooms: num(raw.structure), tip_raw, naziv }),
     sprat: floor ? `${floor}${floors ? `/${floors}` : ''}` : null,
     lokacija,
     adresa: ulica || null,
