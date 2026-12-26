@@ -199,6 +199,8 @@ When land for sale (`Plac`, `Građevinsko zemljište`) has a price under 1,000 �
 
 RELPER sends half rooms (`0.5`, `1.5`, `2.5`…). The CMS field `Room` must have the format **Any format**. With **Integer** Webflow rounds them up and the room filter breaks.
 
+Studios are often entered in RELPER with 1 room. A flat with 1 room and "garsonjera" in its Serbian title is sent as `0.5`.
+
 ---
 
 ## Photos (WebP)

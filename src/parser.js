@@ -51,6 +51,13 @@ const parsePrice = ({ price, surface, isLandForSale }) => {
   };
 };
 
+/**
+ * Studios count as 0.5 rooms in the site filter, but RELPER often has them
+ * entered as 1, so a flat with 1 room and "garsonjera" in the title gets 0.5.
+ */
+const parseRooms = ({ rooms, tip_raw, naziv }) =>
+  rooms === 1 && TIP_MAP[tip_raw] === 'Stan' && /garsonjer/i.test(naziv) ? 0.5 : rooms;
+
 const parseElementSet = (container, key) => {
   const els = container?.[key];
   if (!els) return new Set();
@@ -134,7 +141,7 @@ export const parseProperty = (raw) => {
     cena,
     cena_prikaz,
     kvadratura,
-    broj_soba: num(raw.structure),
+    broj_soba: parseRooms({ rooms: num(raw.structure), tip_raw, naziv }),
     sprat: floor ? `${floor}${floors ? `/${floors}` : ''}` : null,
     lokacija,
     adresa: ulica || null,

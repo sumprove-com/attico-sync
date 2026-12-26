@@ -46,7 +46,7 @@ const setup = async (t, ids = [1, 2]) => {
   const feed = () =>
     `<listings>${w.listings
       .map(
-        (l) => `<listing><property_id>${l.id}</property_id><purpose_id>2</purpose_id><property_name>Stan ${l.id}</property_name><property_name_en>${l.nameEn ?? ''}</property_name_en>
+        (l) => `<listing><property_id>${l.id}</property_id><purpose_id>2</purpose_id><property_name>${l.name ?? `Stan ${l.id}`}</property_name><property_name_en>${l.nameEn ?? ''}</property_name_en>
 <property_price>${l.price}</property_price><property_type>${l.type ?? 'Stan'}</property_type>
 <property_surface>${l.surface ?? 50}</property_surface><structure>${l.structure ?? ''}</structure><deleted>0</deleted>
 <property_location_lat>45.25123</property_location_lat><property_location_lng>19.83123</property_location_lng>
@@ -272,6 +272,16 @@ test('sync', { concurrency: 6 }, async (t) => {
       w.listings[1].structure = '2.5';
       ok(await w.run());
       assert.deepEqual(w.creates.map((f) => f.room), [0.5, 2.5]);
+    }),
+
+    it('studios entered with 1 room are sent as 0.5', async (t) => {
+      const w = await setup(t, [1, 2, 3, 4]);
+      Object.assign(w.listings[0], { name: 'Izdavanje nameštene garsonjere', structure: '1' });
+      Object.assign(w.listings[1], { name: 'Jednosoban stan', structure: '1' });
+      Object.assign(w.listings[2], { name: 'Trosoban stan i garsonjera', structure: '3' });
+      Object.assign(w.listings[3], { name: 'Kuća sa garsonjerom', type: 'Kuća', structure: '1' });
+      ok(await w.run());
+      assert.deepEqual(w.creates.map((f) => f.room), [0.5, 1, 3, 1]);
     }),
 
     it('land priced per m² gets the total price and a display text', async (t) => {
