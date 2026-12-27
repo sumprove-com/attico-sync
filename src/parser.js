@@ -4,6 +4,7 @@
  */
 
 import { formatDescriptionHtml, formatDescriptionPlain } from './descriptionFormat.js';
+import { unknownHeatingTypes } from './labels.js';
 
 const TIP_MAP = {
   'Stan': 'Stan',
@@ -39,15 +40,15 @@ const num = (val) => {
 };
 
 /**
- * Returns the total price and, for land priced per m², the text shown instead
- * of it (e.g. "140 €/m²"). Everything else keeps its price and has no text.
+ * Returns the total price and, for land priced per m², that price as well.
+ * The site shows the price per m²; the filter and the schema use the total.
  */
 const parsePrice = ({ price, surface, isLandForSale }) => {
   const perM2 = isLandForSale && price > 0 && price < MAX_LAND_PRICE_PER_M2 && surface > 0;
-  if (!perM2) return { cena: price, cena_prikaz: null };
+  if (!perM2) return { cena: price, cena_po_m2: null };
   return {
     cena: Math.round(price * surface),
-    cena_prikaz: `${String(price).replace('.', ',')} €/m²`,
+    cena_po_m2: price,
   };
 };
 
@@ -86,7 +87,7 @@ export const parseProperty = (raw) => {
   const transakcija = PURPOSE_MAP[str(raw.purpose_id)] || null;
 
   const kvadratura = num(raw.property_surface);
-  const { cena, cena_prikaz } = parsePrice({
+  const { cena, cena_po_m2 } = parsePrice({
     price: num(raw.property_price),
     surface: kvadratura,
     // TIP_MAP, not `tip`: unknown types fall back to 'Plac' and aren't land
@@ -139,11 +140,12 @@ export const parseProperty = (raw) => {
     tip,
     transakcija,
     cena,
-    cena_prikaz,
+    cena_po_m2,
     kvadratura,
     broj_soba: parseRooms({ rooms: num(raw.structure), tip_raw, naziv }),
     sprat: floor ? `${floor}${floors ? `/${floors}` : ''}` : null,
     lokacija,
+    grad: city || null,
     adresa: ulica || null,
     addressForGeocode,
     slike,
@@ -189,6 +191,10 @@ export const parseProperty = (raw) => {
 export const parseProperties = (rawItems) => {
   const results = rawItems.map(parseProperty).filter(Boolean);
   console.log(`[parser] Parsed ${results.length}/${rawItems.length} items successfully`);
+  const unknown = [...new Set(results.flatMap((p) => unknownHeatingTypes(p.heating)))];
+  if (unknown.length) {
+    console.warn(`[parser] Heating types without a translation (add them to src/labels.js): ${unknown.join(', ')}`);
+  }
   return results;
 };
 

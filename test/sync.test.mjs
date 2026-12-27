@@ -46,9 +46,9 @@ const setup = async (t, ids = [1, 2]) => {
   const feed = () =>
     `<listings>${w.listings
       .map(
-        (l) => `<listing><property_id>${l.id}</property_id><purpose_id>2</purpose_id><property_name>${l.name ?? `Stan ${l.id}`}</property_name><property_name_en>${l.nameEn ?? ''}</property_name_en>
+        (l) => `<listing><property_id>${l.id}</property_id><purpose_id>${l.purpose ?? 2}</purpose_id><property_name>${l.name ?? `Stan ${l.id}`}</property_name><property_name_en>${l.nameEn ?? ''}</property_name_en>
 <property_price>${l.price}</property_price><property_type>${l.type ?? 'Stan'}</property_type>
-<property_surface>${l.surface ?? 50}</property_surface><structure>${l.structure ?? ''}</structure><deleted>0</deleted>
+<property_surface>${l.surface ?? 50}</property_surface><structure>${l.structure ?? ''}</structure><property_city>${l.city ?? ''}</property_city><heating><heating_type>${l.heating ?? ''}</heating_type></heating><deleted>0</deleted>
 <property_location_lat>45.25123</property_location_lat><property_location_lng>19.83123</property_location_lng>
 <images>${l.photos.map((p) => `<image>${w.base}${p}</image>`).join('')}</images></listing>`
       )
@@ -293,15 +293,48 @@ test('sync', { concurrency: 6 }, async (t) => {
       ok(await w.run());
       assert.deepEqual(
         w.creates.map((f) => [f.price, f['cena-prikaz']]),
-        [[1681260, '140 €/m²'], [250000, null], [350, null], [350, null]]
+        [[1681260, '140\u00a0€/m²'], [250000, '250.000\u00a0€'], [350, '350\u00a0€'], [350, '350\u00a0€']]
       );
-      assert.ok(w.patches.filter((p) => p.id === 'item-1').every((p) => p.fieldData['cena-prikaz'] === '140 €/m²'));
 
-      // Price corrected in RELPER to the total → the text is cleared
+      // Price corrected in RELPER to the total → the text is the total
       w.listings[0].price = 1681260;
       ok(await w.run());
       assert.equal(w.patches.length, 3);
-      assert.ok(w.patches.every((p) => p.fieldData.price === 1681260 && p.fieldData['cena-prikaz'] === null));
+      const texts = w.patches.map((p) => p.fieldData['cena-prikaz']);
+      assert.ok(w.patches.every((p) => p.fieldData.price === 1681260));
+      assert.deepEqual(texts, ['1.681.260\u00a0€', '€1,681,260', '1\u00a0681\u00a0260\u00a0€']);
+    }),
+
+    it('price text, heating and city per locale', async (t) => {
+      const w = await setup(t, [1, 2, 3, 4]);
+      Object.assign(w.listings[0], { price: 220000, city: 'Novi Sad', heating: 'Centralno' });
+      Object.assign(w.listings[1], { price: 300, purpose: 1, city: 'Beograd', heating: 'Gas,EG' });
+      Object.assign(w.listings[2], { type: 'Plac', price: 62.5, surface: 800 });
+      Object.assign(w.listings[3], { price: '', heating: 'Podno,Novo grejanje' });
+      const run = await w.run();
+      ok(run);
+      const byLocale = (n) => {
+        const f = { sr: w.creates[n], en: null, ru: null };
+        for (const p of w.patches) if (p.id === `item-${n + 1}`) f[p.cmsLocaleId] = p.fieldData;
+        return Object.values(f).map((x) => [x['cena-prikaz'], x.heating, x.grad]);
+      };
+      assert.deepEqual(byLocale(0), [
+        ['220.000\u00a0€', 'Centralno', 'Novi Sad'],
+        ['€220,000', 'District heating', 'Novi Sad'],
+        ['220\u00a0000\u00a0€', 'Центральное', 'Novi Sad'],
+      ]);
+      assert.deepEqual(byLocale(1), [
+        ['300\u00a0€/mes.', 'Gas, Etažno', 'Beograd'],
+        ['€300/month', 'Gas, Individual (apartment boiler)', 'Beograd'],
+        ['300\u00a0€/мес.', 'Газовое, Индивидуальное', 'Beograd'],
+      ]);
+      assert.deepEqual(byLocale(2), [
+        ['62,5\u00a0€/m²', null, null],
+        ['€62.5/m²', null, null],
+        ['62,5\u00a0€/м²', null, null],
+      ]);
+      assert.deepEqual(byLocale(3)[1], [null, 'Underfloor, Novo grejanje', null]);
+      assert.match(run.out, /without a translation.*Novo grejanje/);
     }),
 
     it('new fields reach existing listings once, without photos', async (t) => {
