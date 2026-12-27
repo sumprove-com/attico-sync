@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fetch, { Blob, FormData } from 'node-fetch';
 import pLimit from 'p-limit';
-import { transactionLabel, typeLabel } from './labels.js';
+import { heatingLabel, priceLabel, transactionLabel, typeLabel } from './labels.js';
 import { getLocaleText } from './parser.js';
 import { buildItemSlug } from './slug.js';
 
@@ -240,13 +240,12 @@ const buildSharedFieldData = (prop, photos) => ({
   room: prop.broj_soba,
   'square-footage': prop.kvadratura != null ? String(prop.kvadratura) : null,
   price: prop.cena,
-  'cena-prikaz': prop.cena_prikaz,
   location: prop.lokacija,
+  grad: prop.grad,
   street: prop.adresa,
   floor: prop.sprat,
   images: photos ? photos.map((url) => ({ url })) : undefined,
   'first-image': photos ? (photos[0] ? { url: photos[0] } : null) : undefined,
-  heating: prop.heating,
   beds: prop.beds,
   fridge: prop.fridge,
   'closets-cabinets': prop.closets,
@@ -286,6 +285,8 @@ const buildFieldData = (prop, locale, photos) => {
     'description-rich': text.opis_html,
     'tip-prikaz': typeLabel(prop.tip, locale),
     'transakcija-prikaz': transactionLabel(prop.transakcija, locale),
+    'cena-prikaz': priceLabel(prop, locale),
+    heating: heatingLabel(prop.heating, locale),
   };
 };
 

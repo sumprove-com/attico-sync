@@ -187,13 +187,19 @@ Private repos include 2,000 GitHub Actions minutes/month on the free plan. This 
 
 Webflow Option fields can't have translated option names, so the sync also fills two plain text fields per locale: `tip-prikaz` and `transakcija-prikaz` (translations are in `src/labels.js`). Show these on the site. Keep the listing filter on the Option fields, which stay Serbian in every locale.
 
+## Price, heating and city
+
+- `cena-prikaz` has the price text in every locale: `220.000 €` / `€220,000` / `220 000 €`, with `/mes.`, `/month` or `/мес.` for rentals and `/m²` for land priced per m². Show this field on the site. Keep the filter and the schema on the number in `price`.
+- `heating` is translated per locale (`src/labels.js`). A RELPER type without a translation is shown as it is, and the log lists it.
+- `grad` is the city from RELPER, used for `addressLocality` in the schema.
+
 A dry run reports any field the sync writes that is missing from the CMS collection.
 
 ---
 
 ## Land priced per m²
 
-When land for sale (`Plac`, `Građevinsko zemljište`) has a price under 1,000 € in RELPER, that price is per m². The sync writes the total (price × surface) to `price`, which the filter and the schema use, and the text to show on the site (e.g. `140 €/m²`) to `cena-prikaz`. For every other listing `cena-prikaz` is empty.
+When land for sale (`Plac`, `Građevinsko zemljište`) has a price under 1,000 € in RELPER, that price is per m². The sync writes the total (price × surface) to `price`, which the filter and the schema use, and the site shows the price per m² (see above).
 
 ## Rooms
 
